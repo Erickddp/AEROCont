@@ -481,6 +481,20 @@ async function sendMail(endpoint, payload) {
   return json;
 }
 
+// Si el correo falla (p. ej. FormSubmit aún sin activar), no se pierde nada:
+// se ofrece mandar lo mismo por WhatsApp con un clic (enlace, no popup, para que no lo bloquee el navegador).
+const WA = '526566621834';
+function waFallback(noteEl, lead, text) {
+  noteEl.textContent = '';
+  const a = document.createElement('a');
+  a.className = 'link';
+  a.href = `https://wa.me/${WA}?text=${encodeURIComponent(text)}`;
+  a.target = '_blank';
+  a.rel = 'noopener';
+  a.textContent = 'Enviar por WhatsApp';
+  noteEl.append(`${lead} `, a, '.');
+}
+
 const form = $('.quote');
 const note = $('.quote__note');
 
@@ -529,7 +543,7 @@ form.addEventListener('submit', async (e) => {
       form.reset();
       note.textContent = '¡Gracias! Recibimos tu solicitud y te contactaremos pronto.';
     } catch {
-      note.textContent = 'No se pudo enviar. Escríbenos por WhatsApp o llama al 656 103 1243.';
+      waFallback(note, 'No pudimos enviarlo por correo. Tus datos ya están listos:', `Hola, quiero una cotización.\n${toText(d)}`);
     } finally {
       btn.disabled = false;
     }
@@ -546,7 +560,7 @@ $('[data-wa-send]').addEventListener('click', () => {
   const d = readForm();
   if (!d) return;
   const msg = `Hola, quiero una cotización.\n${toText(d)}`;
-  window.open(`https://wa.me/${form.dataset.wa}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener');
+  window.open(`https://wa.me/${form.dataset.wa || WA}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener');
   note.textContent = 'Se abrió WhatsApp con tu solicitud. Solo presiona enviar.';
 });
 
@@ -623,7 +637,11 @@ rateForm?.addEventListener('submit', async (e) => {
     rateForm.reset();
     rateNote.textContent = '¡Gracias! Recibimos tu reseña y la publicaremos después de revisarla.';
   } catch {
-    rateNote.textContent = 'No se pudo enviar. Mándanos tu reseña por WhatsApp, por favor.';
+    const sistema = String(data.get('sistema') || '').trim();
+    const txt = [`Hola, quiero dejar mi reseña para ASR Renovables.`, `Nombre: ${nombre}`, `Calificación: ${'★'.repeat(estrellas)} (${estrellas}/5)`, sistema && `Sistema: ${sistema}`, `Reseña: ${resena}`, 'Autorizo publicarla en su sitio.']
+      .filter(Boolean)
+      .join('\n');
+    waFallback(rateNote, 'No pudimos enviarla por correo. Tu reseña ya está lista:', txt);
   } finally {
     btn.disabled = false;
   }

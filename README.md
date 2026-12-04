@@ -58,7 +58,7 @@ Copia un `<article class="project">` en `index.html`, cambia la foto, `data-cat`
 
 ## Pendientes del cliente
 
-- **Activar el correo (una sola vez)**: el formulario de cotización y el de reseñas envían por [FormSubmit](https://formsubmit.co) a `asr.renovables@gmail.com`. La primera vez que alguien envíe algo llega un correo de activación a esa cuenta: abrirlo y dar clic en **Activate Form**. Hasta entonces el sitio muestra "No se pudo enviar" y ofrece WhatsApp. Opcional: FormSubmit da un alias aleatorio para no exponer el correo; se pega en `data-endpoint` de `.quote` y `.rate-form` en lugar del correo.
+- **Activar el correo (una sola vez)**: el formulario de cotización y el de reseñas envían por [FormSubmit](https://formsubmit.co) a `asr.renovables@gmail.com`. La primera vez que alguien envíe algo llega un correo de activación a esa cuenta: abrirlo y dar clic en **Activate Form**. Mientras no se active, nada se pierde: si el envío falla, el sitio muestra un enlace **Enviar por WhatsApp** con la cotización o la reseña ya escrita. Opcional: FormSubmit da un alias aleatorio para no exponer el correo; se pega en `data-endpoint` de `.quote` y `.rate-form` en lugar del correo.
 - **Foto original del hero** (paneles al atardecer), en la mejor resolución posible.
 - **Foto real de un generador eléctrico** (hoy usa la del atardecer) y **foto de HVAC** en mayor resolución (la actual mide 643 × 361 px).
 - **Perfil de Negocio en Google** (opcional, recomendado): pegar el enlace "Pedir reseñas" en `data-google` del botón de la sección Clientes; aparece solo.
