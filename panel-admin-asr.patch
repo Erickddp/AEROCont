@@ -1,0 +1,1553 @@
+From ab223e4b86935e541bb6d602355d11d8c8bae503 Mon Sep 17 00:00:00 2001
+From: Erick D <erickddp620@gmail.com>
+Date: Mon, 7 Dec 2026 16:48:40 +0000
+Subject: [PATCH 1/4] =?UTF-8?q?Panel=20de=20administraci=C3=B3n:=20contact?=
+ =?UTF-8?q?os,=20visitas,=20clics=20y=20aprobaci=C3=B3n=20de=20rese=C3=B1a?=
+ =?UTF-8?q?s?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- admin.html: acceso con correo, resumen (visitantes, contactos, WhatsApp, llamadas, ventas),
+  contactos con estado/notas/monto y CSV, reseñas con aprobar/rechazar/destacar
+- El sitio guarda cotizaciones y reseñas en Supabase y manda copia por correo;
+  si ambas fallan, ofrece WhatsApp con el mensaje ya escrito
+- Reseñas aprobadas se publican solas en la página
+- Mide visitas (fuente y dispositivo) y clics a WhatsApp/llamar sin cookies de terceros
+- Quita el tel. 614 240 6736 (solo hay dos números)
+- supabase/schema.sql con tablas y reglas de acceso
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Ta1BniFvh2ncrw6JzugWHe
+---
+ admin.html          | 137 ++++++++++++++++
+ index.html          |  11 +-
+ package-lock.json   | 108 +++++++++++++
+ package.json        |   1 +
+ public/robots.txt   |   1 +
+ src/admin/admin.css | 112 ++++++++++++++
+ src/admin/admin.js  | 369 ++++++++++++++++++++++++++++++++++++++++++++
+ src/config.js       |  10 ++
+ src/datos.js        | 108 +++++++++++++
+ src/main.js         | 123 ++++++++-------
+ supabase/schema.sql | 154 ++++++++++++++++++
+ vite.config.js      |   7 +
+ 12 files changed, 1075 insertions(+), 66 deletions(-)
+ create mode 100644 admin.html
+ create mode 100644 src/admin/admin.css
+ create mode 100644 src/admin/admin.js
+ create mode 100644 src/config.js
+ create mode 100644 src/datos.js
+ create mode 100644 supabase/schema.sql
+
+diff --git a/admin.html b/admin.html
+new file mode 100644
+index 0000000..a84c13c
+--- /dev/null
++++ b/admin.html
+@@ -0,0 +1,137 @@
++<!doctype html>
++<html lang="es-MX">
++  <head>
++    <meta charset="UTF-8" />
++    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
++    <meta name="robots" content="noindex, nofollow" />
++    <meta name="theme-color" content="#07090c" />
++    <title>Panel · ASR Renovables</title>
++    <link rel="icon" type="image/png" href="favicon.png" />
++  </head>
++  <body>
++    <div class="adm" id="app">
++      <!-- acceso -->
++      <section class="login" data-view="login" hidden>
++        <img src="img/logo/logo-light.webp" alt="ASR Renovables" width="160" height="131" />
++        <h1>Panel de administración</h1>
++        <form class="login__form" data-login>
++          <label>Correo<input type="email" name="email" autocomplete="email" required /></label>
++          <label>Contraseña <small>(si ya pusiste una)</small><input type="password" name="password" autocomplete="current-password" /></label>
++          <button class="b b--gold" type="submit">Entrar</button>
++          <p class="login__hint">Sin contraseña te mandamos un enlace a tu correo para entrar.</p>
++          <p class="login__msg" role="status" aria-live="polite"></p>
++        </form>
++      </section>
++
++      <!-- sin permiso -->
++      <section class="login" data-view="denied" hidden>
++        <h1>Sin acceso</h1>
++        <p>Esta cuenta (<b data-me></b>) no está autorizada para ver el panel.</p>
++        <button class="b" type="button" data-logout>Salir</button>
++      </section>
++
++      <!-- panel -->
++      <div class="shell" data-view="panel" hidden>
++        <header class="top">
++          <img src="img/logo/icon-light.webp" alt="" width="34" height="29" />
++          <b>ASR Panel</b>
++          <span class="top__me" data-me></span>
++          <button class="b b--sm" type="button" data-refresh title="Actualizar">↻</button>
++        </header>
++
++        <nav class="tabs" role="tablist">
++          <button role="tab" data-tab="resumen" aria-selected="true">Resumen</button>
++          <button role="tab" data-tab="contactos">Contactos <i data-badge="contactos" hidden></i></button>
++          <button role="tab" data-tab="resenas">Reseñas <i data-badge="resenas" hidden></i></button>
++          <button role="tab" data-tab="ajustes">Ajustes</button>
++        </nav>
++
++        <main>
++          <!-- RESUMEN -->
++          <section data-panel="resumen">
++            <div class="row">
++              <h2>Resumen</h2>
++              <select data-days aria-label="Periodo">
++                <option value="1">Hoy</option>
++                <option value="7">7 días</option>
++                <option value="30" selected>30 días</option>
++                <option value="90">90 días</option>
++              </select>
++            </div>
++            <div class="kpis" data-kpis></div>
++            <div class="card">
++              <h3>Visitas y contactos por día</h3>
++              <div class="chart" data-chart></div>
++              <p class="legend"><span class="dot dot--v"></span>Visitas <span class="dot dot--c"></span>Contactos (formulario, WhatsApp y llamadas)</p>
++            </div>
++            <div class="grid2">
++              <div class="card"><h3>¿De dónde llegan?</h3><div data-sources></div></div>
++              <div class="card"><h3>Dispositivo</h3><div data-devices></div></div>
++            </div>
++          </section>
++
++          <!-- CONTACTOS -->
++          <section data-panel="contactos" hidden>
++            <div class="row">
++              <h2>Contactos</h2>
++              <div class="row__actions">
++                <button class="b b--sm" type="button" data-csv>Descargar Excel (CSV)</button>
++                <button class="b b--sm b--gold" type="button" data-new-lead>+ Agregar</button>
++              </div>
++            </div>
++            <div class="chips" data-lead-filter>
++              <button data-f="" aria-pressed="true">Todos</button>
++              <button data-f="nuevo">Nuevos</button>
++              <button data-f="contactado">Contactados</button>
++              <button data-f="cotizado">Cotizados</button>
++              <button data-f="ganado">Ganados</button>
++              <button data-f="perdido">Perdidos</button>
++            </div>
++            <input class="search" type="search" placeholder="Buscar nombre, teléfono o mensaje…" data-lead-search />
++            <div class="list" data-leads></div>
++          </section>
++
++          <!-- RESEÑAS -->
++          <section data-panel="resenas" hidden>
++            <div class="row">
++              <h2>Reseñas</h2>
++              <button class="b b--sm b--gold" type="button" data-new-review>+ Capturar reseña</button>
++            </div>
++            <p class="hint">Las <b>aprobadas</b> aparecen solas en la página. Las <b>destacadas</b> salen primero.</p>
++            <div class="chips" data-review-filter>
++              <button data-f="pendiente" aria-pressed="true">Pendientes</button>
++              <button data-f="aprobada">Aprobadas</button>
++              <button data-f="rechazada">Rechazadas</button>
++            </div>
++            <div class="list" data-reviews></div>
++          </section>
++
++          <!-- AJUSTES -->
++          <section data-panel="ajustes" hidden>
++            <h2>Ajustes</h2>
++            <div class="card">
++              <h3>Tu contraseña</h3>
++              <form class="inline" data-password>
++                <input type="password" name="p" minlength="8" placeholder="Nueva contraseña (mín. 8)" autocomplete="new-password" required />
++                <button class="b b--gold" type="submit">Guardar</button>
++              </form>
++              <p class="hint" data-password-msg></p>
++            </div>
++            <div class="card">
++              <h3>Accesos rápidos</h3>
++              <p><a href="./" target="_blank">Ver la página</a> · <a href="https://business.google.com/" target="_blank" rel="noopener">Perfil de Google</a> · <a href="https://search.google.com/search-console" target="_blank" rel="noopener">Search Console</a></p>
++            </div>
++            <button class="b" type="button" data-logout>Cerrar sesión</button>
++          </section>
++        </main>
++      </div>
++
++      <!-- ventana para agregar -->
++      <dialog class="dlg" data-dialog>
++        <form method="dialog" class="dlg__form" data-dialog-form></form>
++      </dialog>
++      <div class="toast" role="status" aria-live="polite" data-toast></div>
++    </div>
++    <script type="module" src="/src/admin/admin.js"></script>
++  </body>
++</html>
+diff --git a/index.html b/index.html
+index 6ffb034..a40cfbb 100644
+--- a/index.html
++++ b/index.html
+@@ -115,7 +115,6 @@
+       <div class="menu__contact">
+         <a href="tel:+526561031243">656 103 1243</a>
+         <a href="tel:+526566621834">656 662 1834</a>
+-        <a href="tel:+526142406736">614 240 6736</a>
+         <a href="mailto:aerorenovables@gmail.com">aerorenovables@gmail.com</a>
+       </div>
+     </div>
+@@ -644,8 +643,8 @@
+             <p class="contact__mail" data-reveal><a href="mailto:aerorenovables@gmail.com">aerorenovables@gmail.com</a> · Ciudad Juárez, Chihuahua</p>
+           </div>
+ 
+-          <!-- Envío directo al correo con FormSubmit. La 1.ª vez llega un correo de activación a aerorenovables@gmail.com: hay que dar clic en "Activate Form". -->
+-          <form class="quote" data-reveal novalidate data-endpoint="https://formsubmit.co/ajax/aerorenovables@gmail.com" data-wa="526561031243">
++          <!-- Se guarda en el panel (/admin.html) y llega copia al correo. Ver src/config.js -->
++          <form class="quote" data-reveal novalidate data-wa="526561031243">
+             <h3>¿Prefieres que te llamemos?</h3>
+             <div class="field">
+               <label for="q-name">Tu nombre</label>
+@@ -670,7 +669,7 @@
+             </div>
+             <button type="button" class="btn btn--wa btn--block" data-wa-send><svg class="i-wa" aria-hidden="true"><use href="#i-wa" /></svg>Enviar por WhatsApp</button>
+             <input class="hp" type="text" name="_honey" tabindex="-1" autocomplete="off" aria-hidden="true" />
+-            <button type="submit" class="btn btn--ghost btn--block">Prefiero enviar por correo</button>
++            <button type="submit" class="btn btn--ghost btn--block">Mejor que me llamen</button>
+             <p class="quote__note" role="status" aria-live="polite">Te llamamos para agendar tu visita.</p>
+             <p class="quote__legal">Al enviar aceptas el <a href="aviso-privacidad.html" target="_blank">aviso de privacidad</a>.</p>
+           </form>
+@@ -685,7 +684,7 @@
+         </a>
+         <p class="footer__tagline">Que el sol llene tu batería y achique tu recibo.</p>
+ 
+-        <p class="footer__info"><a href="tel:+526561031243">656 103 1243</a><a href="tel:+526566621834">656 662 1834</a><a href="tel:+526142406736">614 240 6736</a><a href="mailto:aerorenovables@gmail.com">aerorenovables@gmail.com</a><span>Ciudad Juárez, Chihuahua</span></p>
++        <p class="footer__info"><a href="tel:+526561031243">656 103 1243</a><a href="tel:+526566621834">656 662 1834</a><a href="mailto:aerorenovables@gmail.com">aerorenovables@gmail.com</a><span>Ciudad Juárez, Chihuahua</span></p>
+       </div>
+       <div class="container footer__rate">
+         <p>¿Ya eres cliente de ASR? <button type="button" class="linkbtn" data-rate-open>Deja tu reseña</button></p>
+@@ -702,7 +701,7 @@
+       <button type="button" class="rate-dialog__close" aria-label="Cerrar">×</button>
+       <h3 id="rate-title">Cuéntanos cómo te fue</h3>
+       <p class="rate-dialog__sub">Revisamos cada reseña antes de publicarla.</p>
+-    <form class="rate-form" novalidate data-endpoint="https://formsubmit.co/ajax/aerorenovables@gmail.com">
++    <form class="rate-form" novalidate>
+       <fieldset class="field">
+         <legend>Tu calificación</legend>
+         <div class="stars-input" role="radiogroup" aria-label="Calificación de 1 a 5 estrellas">
+diff --git a/package-lock.json b/package-lock.json
+index 0c23e06..9f3e670 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -11,6 +11,7 @@
+         "@fontsource-variable/inter": "^5.3.0",
+         "@fontsource-variable/sora": "^5.3.0",
+         "@fontsource/cinzel": "^5.3.0",
++        "@supabase/supabase-js": "^2.120.0",
+         "gsap": "^3.15.0",
+         "lenis": "^1.3.26",
+         "three": "^0.186.1"
+@@ -318,6 +319,98 @@
+       "dev": true,
+       "license": "MIT"
+     },
++    "node_modules/@supabase/auth-js": {
++      "version": "2.120.0",
++      "resolved": "https://registry.npmjs.org/@supabase/auth-js/-/auth-js-2.120.0.tgz",
++      "integrity": "sha512-gORJ9uYl2pmREaLi54wGWeFisPibvbYPEzMrzH1DKbdGBDiDRJ1Us0nVGkwCBQ9xt24ETD5TO+3tjKHaVNd2Gg==",
++      "license": "MIT",
++      "dependencies": {
++        "tslib": "2.8.1"
++      },
++      "engines": {
++        "node": ">=22.0.0"
++      }
++    },
++    "node_modules/@supabase/functions-js": {
++      "version": "2.120.0",
++      "resolved": "https://registry.npmjs.org/@supabase/functions-js/-/functions-js-2.120.0.tgz",
++      "integrity": "sha512-67++k8ZFik1Yg4101cuCJ0hrYKyFMZTjUaqrq+l2fFk1EEfeyiBkiTBeGjSEvJKp+3PtNsFT6YuXFIElHSRp+w==",
++      "license": "MIT",
++      "dependencies": {
++        "tslib": "2.8.1"
++      },
++      "engines": {
++        "node": ">=22.0.0"
++      }
++    },
++    "node_modules/@supabase/phoenix": {
++      "version": "0.4.5",
++      "resolved": "https://registry.npmjs.org/@supabase/phoenix/-/phoenix-0.4.5.tgz",
++      "integrity": "sha512-aAn9H9ovVyeApKy11OWOrrOGq8DV68yWeH4ud2lN9fzn4aO8Zb5GLL9m1pUg9nLqIcT+ZDfAcsZe0E/nqdv2lw==",
++      "license": "MIT"
++    },
++    "node_modules/@supabase/postgrest-js": {
++      "version": "2.120.0",
++      "resolved": "https://registry.npmjs.org/@supabase/postgrest-js/-/postgrest-js-2.120.0.tgz",
++      "integrity": "sha512-ApkAXcTuDEFqbOqHt0hjxvK/+bp7uUJ11xoDJeeoVpMmGy//O9+ubeFQIboo0aV8q32QU6IhChNB8g2WGVrMBw==",
++      "license": "MIT",
++      "dependencies": {
++        "tslib": "2.8.1"
++      },
++      "engines": {
++        "node": ">=22.0.0"
++      }
++    },
++    "node_modules/@supabase/realtime-js": {
++      "version": "2.120.0",
++      "resolved": "https://registry.npmjs.org/@supabase/realtime-js/-/realtime-js-2.120.0.tgz",
++      "integrity": "sha512-7cR0pLGlc4hVNROTNeF0WidA+s/UgHKDqADY0fYdCif2rhQxkPmLYIwFnStkI+l9F4tbK+8LX0lsI671a/97Mw==",
++      "license": "MIT",
++      "dependencies": {
++        "@supabase/phoenix": "0.4.5",
++        "tslib": "2.8.1"
++      },
++      "engines": {
++        "node": ">=22.0.0"
++      }
++    },
++    "node_modules/@supabase/storage-js": {
++      "version": "2.120.0",
++      "resolved": "https://registry.npmjs.org/@supabase/storage-js/-/storage-js-2.120.0.tgz",
++      "integrity": "sha512-NzjmKCVs8WLrvxCoNM1ubIdxT1rOv3X9CtBp3u6/FhhFxJfbGEd56Z92LyfurBcGRv5avVgrnO4O8hS1tL7UNw==",
++      "license": "MIT",
++      "dependencies": {
++        "iceberg-js": "^0.8.1",
++        "tslib": "2.8.1"
++      },
++      "engines": {
++        "node": ">=22.0.0"
++      }
++    },
++    "node_modules/@supabase/supabase-js": {
++      "version": "2.120.0",
++      "resolved": "https://registry.npmjs.org/@supabase/supabase-js/-/supabase-js-2.120.0.tgz",
++      "integrity": "sha512-OYTEJXaNElU3rx1lyIIsaA2kiGGN0yKDCWRhoYfL528hHyHAjiHaQw8Hulte+xRTaUkYLOCs2USyaGiL9xgRlA==",
++      "license": "MIT",
++      "dependencies": {
++        "@supabase/auth-js": "2.120.0",
++        "@supabase/functions-js": "2.120.0",
++        "@supabase/postgrest-js": "2.120.0",
++        "@supabase/realtime-js": "2.120.0",
++        "@supabase/storage-js": "2.120.0"
++      },
++      "engines": {
++        "node": ">=22.0.0"
++      },
++      "peerDependencies": {
++        "@opentelemetry/api": ">=1.0.0"
++      },
++      "peerDependenciesMeta": {
++        "@opentelemetry/api": {
++          "optional": true
++        }
++      }
++    },
+     "node_modules/detect-libc": {
+       "version": "2.1.2",
+       "resolved": "https://registry.npmjs.org/detect-libc/-/detect-libc-2.1.2.tgz",
+@@ -367,6 +460,15 @@
+       "integrity": "sha512-dMW4CWBTUK1AEEDeZc1g4xpPGIrSf9fJF960qbTZmN/QwZIWY5wgliS6JWl9/25fpTGJrMRtSjGtOmPnfjZB+A==",
+       "license": "Standard 'no charge' license: https://gsap.com/standard-license."
+     },
++    "node_modules/iceberg-js": {
++      "version": "0.8.1",
++      "resolved": "https://registry.npmjs.org/iceberg-js/-/iceberg-js-0.8.1.tgz",
++      "integrity": "sha512-1dhVQZXhcHje7798IVM+xoo/1ZdVfzOMIc8/rgVSijRK38EDqOJoGula9N/8ZI5RD8QTxNQtK/Gozpr+qUqRRA==",
++      "license": "MIT",
++      "engines": {
++        "node": ">=20.0.0"
++      }
++    },
+     "node_modules/lenis": {
+       "version": "1.3.26",
+       "resolved": "https://registry.npmjs.org/lenis/-/lenis-1.3.26.tgz",
+@@ -794,6 +896,12 @@
+         "url": "https://github.com/sponsors/SuperchupuDev"
+       }
+     },
++    "node_modules/tslib": {
++      "version": "2.8.1",
++      "resolved": "https://registry.npmjs.org/tslib/-/tslib-2.8.1.tgz",
++      "integrity": "sha512-oJFu94HQb+KVduSUQL7wnpmqnfmLsOA/nAh6b6EH0wCEoK0/mPeXU6c3wKDV83MkOuHPRHtSXKKU99IBazS/2w==",
++      "license": "0BSD"
++    },
+     "node_modules/vite": {
+       "version": "8.3.4",
+       "resolved": "https://registry.npmjs.org/vite/-/vite-8.3.4.tgz",
+diff --git a/package.json b/package.json
+index 7e3f1e0..f69fac9 100644
+--- a/package.json
++++ b/package.json
+@@ -12,6 +12,7 @@
+     "@fontsource-variable/inter": "^5.3.0",
+     "@fontsource-variable/sora": "^5.3.0",
+     "@fontsource/cinzel": "^5.3.0",
++    "@supabase/supabase-js": "^2.120.0",
+     "gsap": "^3.15.0",
+     "lenis": "^1.3.26",
+     "three": "^0.186.1"
+diff --git a/public/robots.txt b/public/robots.txt
+index e034956..b889adf 100644
+--- a/public/robots.txt
++++ b/public/robots.txt
+@@ -1,4 +1,5 @@
+ User-agent: *
+ Allow: /
++Disallow: /admin.html
+ 
+ Sitemap: https://renovablesasr.com/sitemap.xml
+diff --git a/src/admin/admin.css b/src/admin/admin.css
+new file mode 100644
+index 0000000..76aaa23
+--- /dev/null
++++ b/src/admin/admin.css
+@@ -0,0 +1,112 @@
++:root {
++  --ink: #07090c; --ink-2: #0d1116; --ink-3: #151b23; --cream: #f3eee4;
++  --muted: rgba(243, 238, 228, 0.72); --soft: rgba(243, 238, 228, 0.5);
++  --line: rgba(243, 238, 228, 0.12); --gold: #e3a63c; --gold-2: #f6c870; --green: #6fcf97; --wa: #25d366; --red: #ff7a6b; --blue: #7cb7ff;
++  color-scheme: dark;
++}
++* { box-sizing: border-box; }
++html, body { margin: 0; background: var(--ink); color: var(--cream); font: 15px/1.45 'Inter Variable', system-ui, sans-serif; }
++h1, h2, h3 { font-family: 'Sora Variable', system-ui, sans-serif; margin: 0; letter-spacing: -0.01em; }
++h2 { font-size: 1.35rem; }
++h3 { font-size: 0.95rem; color: var(--muted); font-weight: 600; margin-bottom: 0.8rem; }
++a { color: var(--gold-2); }
++[hidden] { display: none !important; }
++input, select, textarea, button { font: inherit; color: inherit; }
++input, select, textarea { background: var(--ink-3); border: 1px solid var(--line); border-radius: 10px; padding: 0.55rem 0.7rem; width: 100%; }
++input:focus, select:focus, textarea:focus { outline: 2px solid var(--gold); outline-offset: 1px; }
++
++.b { display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem; padding: 0.6rem 1rem; border-radius: 999px; border: 1px solid var(--line); background: var(--ink-3); cursor: pointer; text-decoration: none; color: var(--cream); font-weight: 600; white-space: nowrap; }
++.b:hover { border-color: rgba(243, 238, 228, 0.3); }
++.b:disabled { opacity: 0.5; cursor: wait; }
++.b--sm { padding: 0.4rem 0.8rem; font-size: 0.85rem; }
++.b--gold { background: linear-gradient(135deg, var(--gold-2), var(--gold)); color: #1a1205; border-color: transparent; }
++.b--wa { background: var(--wa); color: #04220f; border-color: transparent; }
++
++/* acceso */
++.login { min-height: 100dvh; display: grid; place-content: center; justify-items: center; gap: 1rem; padding: 2rem 1.2rem; text-align: center; }
++.login__form { display: grid; gap: 0.9rem; width: min(360px, 90vw); text-align: left; }
++.login__form label { display: grid; gap: 0.35rem; color: var(--muted); font-size: 0.9rem; }
++.login__hint, .login__msg, .hint { color: var(--soft); font-size: 0.85rem; margin: 0; }
++.login__msg { color: var(--gold-2); }
++
++/* estructura */
++.top { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 0.6rem; padding: 0.7rem 1rem; background: rgba(7, 9, 12, 0.92); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
++.top__me { margin-left: auto; color: var(--soft); font-size: 0.8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40vw; }
++.tabs { position: sticky; top: 53px; z-index: 4; display: flex; gap: 0.3rem; padding: 0.5rem 1rem; overflow-x: auto; background: var(--ink); border-bottom: 1px solid var(--line); }
++.tabs button { background: none; border: 0; padding: 0.5rem 0.8rem; border-radius: 999px; color: var(--muted); cursor: pointer; font-weight: 600; white-space: nowrap; }
++.tabs button[aria-selected='true'] { background: var(--ink-3); color: var(--cream); }
++.tabs i, [data-badge] { font-style: normal; display: inline-grid; place-items: center; min-width: 1.3rem; height: 1.3rem; padding: 0 0.35rem; margin-left: 0.25rem; border-radius: 999px; background: var(--gold); color: #1a1205; font-size: 0.75rem; }
++main { max-width: 1100px; margin: 0 auto; padding: 1.2rem 1rem 4rem; }
++main > section { display: grid; gap: 1rem; }
++.row { display: flex; align-items: center; justify-content: space-between; gap: 0.8rem; flex-wrap: wrap; }
++.row select { width: auto; }
++.row__actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }
++.card { background: var(--ink-2); border: 1px solid var(--line); border-radius: 16px; padding: 1rem; }
++.grid2 { display: grid; gap: 1rem; }
++@media (min-width: 760px) { .grid2 { grid-template-columns: 1fr 1fr; } }
++
++/* KPIs */
++.kpis { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 0.7rem; }
++.kpi { display: grid; gap: 0.15rem; text-align: left; background: var(--ink-2); border: 1px solid var(--line); border-radius: 14px; padding: 0.85rem; color: var(--cream); }
++button.kpi { cursor: pointer; }
++button.kpi:hover { border-color: var(--gold); }
++.kpi span { color: var(--muted); font-size: 0.8rem; }
++.kpi b { font: 700 1.6rem/1.1 'Sora Variable', system-ui, sans-serif; }
++.kpi small { color: var(--soft); font-size: 0.75rem; }
++
++/* gráficas */
++.chart { display: flex; align-items: flex-end; gap: 3px; height: 180px; padding-bottom: 1.2rem; }
++.bar { position: relative; flex: 1; height: 100%; display: flex; align-items: flex-end; justify-content: center; min-width: 4px; }
++.bar i { position: absolute; bottom: 0; width: 100%; border-radius: 4px 4px 0 0; }
++.bar__v { background: rgba(124, 183, 255, 0.45); }
++.bar__c { background: var(--gold); width: 55% !important; }
++.bar span { position: absolute; bottom: -1.2rem; font-size: 0.62rem; color: var(--soft); }
++.legend { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; color: var(--soft); font-size: 0.8rem; margin: 0.3rem 0 0; }
++.dot { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
++.dot--v { background: rgba(124, 183, 255, 0.6); } .dot--c { background: var(--gold); margin-left: 0.6rem; }
++.hbar { display: grid; grid-template-columns: 7.5rem 1fr 3rem; align-items: center; gap: 0.6rem; margin: 0.35rem 0; font-size: 0.88rem; }
++.hbar span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
++.hbar i { height: 10px; border-radius: 99px; background: linear-gradient(90deg, var(--gold), var(--gold-2)); min-width: 3px; }
++.hbar b { text-align: right; }
++
++/* listas */
++.chips { display: flex; gap: 0.4rem; overflow-x: auto; padding-bottom: 0.2rem; }
++.chips button { border: 1px solid var(--line); background: none; border-radius: 999px; padding: 0.35rem 0.8rem; color: var(--muted); cursor: pointer; white-space: nowrap; }
++.chips button[aria-pressed='true'] { background: var(--cream); color: var(--ink); border-color: var(--cream); }
++.list { display: grid; gap: 0.7rem; }
++.empty { color: var(--soft); text-align: center; padding: 2rem 1rem; border: 1px dashed var(--line); border-radius: 16px; }
++.item { position: relative; background: var(--ink-2); border: 1px solid var(--line); border-left: 4px solid var(--line); border-radius: 14px; padding: 0.9rem; display: grid; gap: 0.55rem; }
++.item--nuevo { border-left-color: var(--gold); }
++.item--contactado { border-left-color: var(--blue); }
++.item--cotizado { border-left-color: #c39bff; }
++.item--ganado { border-left-color: var(--green); }
++.item--perdido { border-left-color: var(--red); opacity: 0.75; }
++.item header { display: flex; justify-content: space-between; gap: 0.6rem; align-items: flex-start; }
++.item header > div { display: grid; }
++.item header small { color: var(--soft); font-size: 0.78rem; }
++.item header select { width: auto; padding: 0.3rem 0.5rem; font-size: 0.85rem; }
++.item__meta { margin: 0; color: var(--muted); font-size: 0.85rem; }
++.item__msg { margin: 0; white-space: pre-wrap; }
++.item__actions { display: flex; flex-wrap: wrap; gap: 0.45rem; align-items: center; }
++.item textarea { resize: vertical; font-size: 0.88rem; min-height: 2.3rem; }
++.monto { display: inline-flex; align-items: center; gap: 0.3rem; color: var(--green); }
++.monto input { width: 9rem; }
++.del { position: absolute; right: 0.8rem; bottom: -0.1rem; transform: translateY(100%); background: none; border: 0; color: var(--soft); font-size: 0.75rem; cursor: pointer; display: none; }
++.item:hover .del, .item:focus-within .del { display: block; position: static; transform: none; justify-self: end; }
++.stars { color: var(--gold-2); letter-spacing: 1px; white-space: nowrap; }
++.stars em { color: var(--line); font-style: normal; }
++.search { max-width: 420px; }
++
++/* ajustes */
++.inline { display: flex; gap: 0.5rem; flex-wrap: wrap; }
++.inline input { flex: 1 1 220px; }
++
++/* ventana */
++.dlg { border: 1px solid var(--line); border-radius: 18px; background: var(--ink-2); color: var(--cream); width: min(440px, 94vw); padding: 0; }
++.dlg::backdrop { background: rgba(0, 0, 0, 0.6); }
++.dlg__form { display: grid; gap: 0.8rem; padding: 1.2rem; }
++.dlg__form label { display: grid; gap: 0.3rem; color: var(--muted); font-size: 0.88rem; }
++.dlg__actions { display: flex; justify-content: flex-end; gap: 0.5rem; }
++
++.toast { position: fixed; left: 50%; bottom: 1.2rem; transform: translate(-50%, 150%); background: var(--cream); color: var(--ink); padding: 0.6rem 1rem; border-radius: 999px; font-weight: 600; transition: transform 0.3s; z-index: 20; }
++.toast.is-on { transform: translate(-50%, 0); }
+diff --git a/src/admin/admin.js b/src/admin/admin.js
+new file mode 100644
+index 0000000..d5b7657
+--- /dev/null
++++ b/src/admin/admin.js
+@@ -0,0 +1,369 @@
++import '@fontsource-variable/inter';
++import '@fontsource-variable/sora';
++import './admin.css';
++import { createClient } from '@supabase/supabase-js';
++import { SUPABASE_URL, SUPABASE_KEY } from '../config.js';
++
++const $ = (s, el = document) => el.querySelector(s);
++const $$ = (s, el = document) => [...el.querySelectorAll(s)];
++const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
++const num = new Intl.NumberFormat('es-MX');
++const money = new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN', maximumFractionDigits: 0 });
++const fecha = (d) => new Date(d).toLocaleString('es-MX', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'America/Ciudad_Juarez' });
++const hace = (d) => {
++  const m = Math.round((Date.now() - new Date(d)) / 60000);
++  if (m < 1) return 'ahora';
++  if (m < 60) return `hace ${m} min`;
++  const h = Math.round(m / 60);
++  if (h < 24) return `hace ${h} h`;
++  const dd = Math.round(h / 24);
++  return dd < 30 ? `hace ${dd} d` : fecha(d);
++};
++
++function toast(msg) {
++  const t = $('[data-toast]');
++  t.textContent = msg;
++  t.classList.add('is-on');
++  clearTimeout(toast.t);
++  toast.t = setTimeout(() => t.classList.remove('is-on'), 2600);
++}
++
++function show(view) {
++  $$('[data-view]').forEach((v) => (v.hidden = v.dataset.view !== view));
++}
++
++if (!SUPABASE_URL || !SUPABASE_KEY) {
++  document.body.innerHTML = '<p style="padding:2rem;color:#f3eee4;font-family:system-ui">Falta configurar SUPABASE_URL y SUPABASE_KEY en src/config.js.</p>';
++  throw new Error('sin configuración');
++}
++
++const sb = createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: true, detectSessionInUrl: true } });
++
++/* ---------------- acceso ---------------- */
++$('[data-login]').addEventListener('submit', async (e) => {
++  e.preventDefault();
++  const f = new FormData(e.target);
++  const email = String(f.get('email')).trim();
++  const password = String(f.get('password') || '');
++  const msg = $('.login__msg');
++  const btn = $('button', e.target);
++  btn.disabled = true;
++  msg.textContent = 'Un momento…';
++  if (password) {
++    const { error } = await sb.auth.signInWithPassword({ email, password });
++    msg.textContent = error ? 'Correo o contraseña incorrectos.' : '';
++  } else {
++    const redirect = location.href.split('#')[0].split('?')[0];
++    const { error } = await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: redirect } });
++    msg.textContent = error ? `No se pudo mandar el enlace: ${error.message}` : 'Listo: revisa tu correo y abre el enlace para entrar (revisa también spam).';
++  }
++  btn.disabled = false;
++});
++
++$$('[data-logout]').forEach((b) => b.addEventListener('click', () => sb.auth.signOut()));
++
++$('[data-password]').addEventListener('submit', async (e) => {
++  e.preventDefault();
++  const p = String(new FormData(e.target).get('p'));
++  const { error } = await sb.auth.updateUser({ password: p });
++  $('[data-password-msg]').textContent = error ? `Error: ${error.message}` : 'Contraseña guardada. La próxima vez entra con correo y contraseña.';
++  if (!error) e.target.reset();
++});
++
++let started = false;
++sb.auth.onAuthStateChange(async (_evt, session) => {
++  if (!session) {
++    started = false;
++    show('login');
++    return;
++  }
++  $$('[data-me]').forEach((el) => (el.textContent = session.user.email));
++  const { data: ok } = await sb.rpc('is_admin');
++  if (!ok) return show('denied');
++  show('panel');
++  if (!started) {
++    started = true;
++    loadAll();
++    setInterval(() => document.visibilityState === 'visible' && loadAll(true), 60000);
++  }
++});
++
++/* ---------------- pestañas ---------------- */
++function openTab(name) {
++  $$('[data-tab]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === name)));
++  $$('[data-panel]').forEach((p) => (p.hidden = p.dataset.panel !== name));
++  history.replaceState(null, '', `#${name}`);
++}
++$$('[data-tab]').forEach((b) => b.addEventListener('click', () => openTab(b.dataset.tab)));
++if (location.hash && $(`[data-tab="${location.hash.slice(1)}"]`)) openTab(location.hash.slice(1));
++$('[data-refresh]').addEventListener('click', () => loadAll().then(() => toast('Actualizado')));
++
++function loadAll(silent) {
++  return Promise.all([loadStats(), loadLeads(), loadReviews()]).catch((err) => !silent && toast(`Error: ${err.message}`));
++}
++
++/* ---------------- resumen ---------------- */
++$('[data-days]').addEventListener('change', loadStats);
++
++async function loadStats() {
++  const dias = Number($('[data-days]').value);
++  const { data: s, error } = await sb.rpc('admin_stats', { dias });
++  if (error) throw error;
++  const contactos = s.contactos + s.whatsapp + s.llamadas;
++  const conv = s.visitantes ? ((contactos / s.visitantes) * 100).toFixed(1) : '0';
++  const kpis = [
++    ['Visitantes', num.format(s.visitantes), `${num.format(s.visitas)} visitas`],
++    ['Contactos', num.format(contactos), `${conv}% de los visitantes`],
++    ['Clics a WhatsApp', num.format(s.whatsapp), ''],
++    ['Llamadas', num.format(s.llamadas), ''],
++    ['Formularios', num.format(s.contactos), `${num.format(s.contactos_nuevos)} sin atender`, 'contactos'],
++    ['Reseñas por aprobar', num.format(s.resenas_pendientes), '', 'resenas'],
++    ['Ventas ganadas', money.format(s.ventas), 'marcadas como “ganado”'],
++  ];
++  $('[data-kpis]').innerHTML = kpis
++    .map(([t, v, sub, tab]) => `<${tab ? `button type="button" data-go="${tab}"` : 'div'} class="kpi"><span>${t}</span><b>${v}</b>${sub ? `<small>${sub}</small>` : ''}</${tab ? 'button' : 'div'}>`)
++    .join('');
++  $$('[data-go]').forEach((b) => b.addEventListener('click', () => openTab(b.dataset.go)));
++  badge('contactos', s.contactos_nuevos);
++  badge('resenas', s.resenas_pendientes);
++
++  // gráfica por día
++  const dias_ = s.por_dia || [];
++  const max = Math.max(1, ...dias_.map((d) => d.visitas));
++  $('[data-chart]').innerHTML = dias_
++    .map((d) => {
++      const lbl = new Date(`${d.dia}T12:00:00`).toLocaleDateString('es-MX', { day: 'numeric', month: 'short' });
++      return `<div class="bar" title="${lbl}: ${d.visitas} visitas, ${d.contactos} contactos">
++        <i class="bar__v" style="height:${(d.visitas / max) * 100}%"></i>
++        <i class="bar__c" style="height:${(d.contactos / max) * 100}%"></i>
++        ${dias_.length <= 31 ? `<span>${lbl.split(' ')[0]}</span>` : ''}
++      </div>`;
++    })
++    .join('');
++
++  const bars = (rows) => {
++    const tot = rows.reduce((a, r) => a + r[1], 0) || 1;
++    return rows.length
++      ? rows.map(([k, n]) => `<div class="hbar"><span>${esc(k)}</span><i style="width:${(n / tot) * 100}%"></i><b>${num.format(n)}</b></div>`).join('')
++      : '<p class="hint">Aún sin datos.</p>';
++  };
++  $('[data-sources]').innerHTML = bars((s.fuentes || []).map((f) => [f.fuente, f.visitas]));
++  const nombres = { movil: 'Celular', escritorio: 'Computadora', tablet: 'Tablet', otro: 'Otro' };
++  $('[data-devices]').innerHTML = bars(Object.entries(s.dispositivos || {}).map(([k, n]) => [nombres[k] || k, n]));
++}
++
++function badge(name, n) {
++  const b = $(`[data-badge="${name}"]`);
++  b.textContent = n;
++  b.hidden = !n;
++}
++
++/* ---------------- contactos ---------------- */
++let leads = [];
++let leadFilter = '';
++const ESTADOS = ['nuevo', 'contactado', 'cotizado', 'ganado', 'perdido'];
++
++async function loadLeads() {
++  const { data, error } = await sb.from('leads').select('*').order('created_at', { ascending: false }).limit(1000);
++  if (error) throw error;
++  leads = data;
++  renderLeads();
++}
++
++$('[data-lead-filter]').addEventListener('click', (e) => {
++  const b = e.target.closest('[data-f]');
++  if (!b) return;
++  leadFilter = b.dataset.f;
++  $$('[data-f]', e.currentTarget).forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
++  renderLeads();
++});
++$('[data-lead-search]').addEventListener('input', renderLeads);
++
++function renderLeads() {
++  const q = $('[data-lead-search]').value.trim().toLowerCase();
++  const rows = leads.filter((l) => (!leadFilter || l.estado === leadFilter) && (!q || [l.nombre, l.telefono, l.mensaje, l.tipo].join(' ').toLowerCase().includes(q)));
++  $('[data-leads]').innerHTML = rows.length
++    ? rows.map(leadCard).join('')
++    : '<p class="empty">No hay contactos aquí todavía. Cuando alguien llene el formulario o le dé “Enviar por WhatsApp”, aparece en esta lista.</p>';
++}
++
++function leadCard(l) {
++  const tel = String(l.telefono).replace(/\D/g, '');
++  const wa = tel.length === 10 ? `52${tel}` : tel;
++  const saludo = encodeURIComponent(`Hola ${l.nombre.split(' ')[0]}, te escribimos de ASR Renovables por tu solicitud de cotización.`);
++  return `<article class="item item--${l.estado}" data-id="${l.id}">
++    <header>
++      <div><b>${esc(l.nombre)}</b><small>${hace(l.created_at)} · ${esc(l.canal === 'whatsapp' ? 'por WhatsApp' : l.canal === 'manual' ? 'capturado a mano' : 'formulario')}${l.origen ? ` · llegó de ${esc(l.origen)}` : ''}</small></div>
++      <select data-estado aria-label="Estado">${ESTADOS.map((e) => `<option ${e === l.estado ? 'selected' : ''} value="${e}">${e[0].toUpperCase() + e.slice(1)}</option>`).join('')}</select>
++    </header>
++    <p class="item__meta">${esc(l.tipo || '')}${l.servicio ? ` · ${esc(l.servicio)}` : ''}</p>
++    ${l.mensaje ? `<p class="item__msg">${esc(l.mensaje)}</p>` : ''}
++    <div class="item__actions">
++      <a class="b b--sm b--wa" href="https://wa.me/${wa}?text=${saludo}" target="_blank" rel="noopener">WhatsApp</a>
++      <a class="b b--sm" href="tel:${esc(l.telefono)}">Llamar ${esc(l.telefono)}</a>
++      <label class="monto" ${l.estado === 'ganado' ? '' : 'hidden'}>$<input type="number" min="0" step="100" placeholder="Monto de la venta" value="${l.monto ?? ''}" data-monto /></label>
++    </div>
++    <textarea rows="1" placeholder="Notas (se guardan solas)…" data-notas>${esc(l.notas || '')}</textarea>
++    <button type="button" class="del" data-del-lead title="Borrar">Borrar</button>
++  </article>`;
++}
++
++async function updateLead(id, patch) {
++  const { error } = await sb.from('leads').update(patch).eq('id', id);
++  if (error) return toast(`No se guardó: ${error.message}`);
++  Object.assign(leads.find((l) => l.id === id) || {}, patch);
++  toast('Guardado');
++}
++
++const leadsBox = $('[data-leads]');
++leadsBox.addEventListener('change', async (e) => {
++  const card = e.target.closest('[data-id]');
++  if (!card) return;
++  if (e.target.matches('[data-estado]')) {
++    await updateLead(card.dataset.id, { estado: e.target.value });
++    card.className = `item item--${e.target.value}`;
++    $('.monto', card).hidden = e.target.value !== 'ganado';
++    loadStats();
++  } else if (e.target.matches('[data-monto]')) {
++    await updateLead(card.dataset.id, { monto: e.target.value === '' ? null : Number(e.target.value) });
++    loadStats();
++  } else if (e.target.matches('[data-notas]')) {
++    await updateLead(card.dataset.id, { notas: e.target.value.trim() || null });
++  }
++});
++leadsBox.addEventListener('click', async (e) => {
++  if (!e.target.matches('[data-del-lead]')) return;
++  const card = e.target.closest('[data-id]');
++  if (!confirm('¿Borrar este contacto? No se puede deshacer.')) return;
++  const { error } = await sb.from('leads').delete().eq('id', card.dataset.id);
++  if (error) return toast(error.message);
++  leads = leads.filter((l) => l.id !== card.dataset.id);
++  renderLeads();
++  toast('Borrado');
++});
++
++$('[data-csv]').addEventListener('click', () => {
++  const cols = ['created_at', 'nombre', 'telefono', 'tipo', 'servicio', 'mensaje', 'canal', 'origen', 'estado', 'monto', 'notas'];
++  const cell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
++  const csv = '﻿' + [cols.join(','), ...leads.map((l) => cols.map((c) => cell(c === 'created_at' ? fecha(l[c]) : l[c])).join(','))].join('\n');
++  const a = document.createElement('a');
++  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
++  a.download = `contactos-asr-${new Date().toISOString().slice(0, 10)}.csv`;
++  a.click();
++});
++
++/* ---------------- reseñas ---------------- */
++let reviews = [];
++let reviewFilter = 'pendiente';
++
++async function loadReviews() {
++  const { data, error } = await sb.from('reviews').select('*').order('created_at', { ascending: false }).limit(500);
++  if (error) throw error;
++  reviews = data;
++  renderReviews();
++}
++
++$('[data-review-filter]').addEventListener('click', (e) => {
++  const b = e.target.closest('[data-f]');
++  if (!b) return;
++  reviewFilter = b.dataset.f;
++  $$('[data-f]', e.currentTarget).forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
++  renderReviews();
++});
++
++function renderReviews() {
++  const rows = reviews.filter((r) => r.estado === reviewFilter);
++  const vacio = { pendiente: 'No hay reseñas por revisar. 🎉', aprobada: 'Aún no hay reseñas publicadas.', rechazada: 'Sin reseñas rechazadas.' };
++  $('[data-reviews]').innerHTML = rows.length ? rows.map(reviewCard).join('') : `<p class="empty">${vacio[reviewFilter]}</p>`;
++}
++
++function reviewCard(r) {
++  const btns = {
++    pendiente: `<button class="b b--sm b--gold" data-act="aprobada">Aprobar y publicar</button><button class="b b--sm" data-act="rechazada">Rechazar</button>`,
++    aprobada: `<button class="b b--sm" data-act="destacar">${r.destacada ? '★ Quitar destacada' : '☆ Destacar'}</button><button class="b b--sm" data-act="pendiente">Quitar de la página</button>`,
++    rechazada: `<button class="b b--sm b--gold" data-act="aprobada">Aprobar</button><button class="b b--sm" data-act="borrar">Borrar</button>`,
++  }[r.estado];
++  return `<article class="item" data-id="${r.id}">
++    <header><div><b>${esc(r.nombre)}</b><small>${hace(r.created_at)}${r.sistema ? ` · ${esc(r.sistema)}` : ''}${r.destacada ? ' · destacada' : ''}</small></div>
++    <span class="stars" aria-label="${r.estrellas} de 5">${'★'.repeat(r.estrellas)}<em>${'★'.repeat(5 - r.estrellas)}</em></span></header>
++    <p class="item__msg">“${esc(r.texto)}”</p>
++    <div class="item__actions">${btns}</div>
++  </article>`;
++}
++
++$('[data-reviews]').addEventListener('click', async (e) => {
++  const b = e.target.closest('[data-act]');
++  if (!b) return;
++  const id = b.closest('[data-id]').dataset.id;
++  const r = reviews.find((x) => x.id === id);
++  const act = b.dataset.act;
++  b.disabled = true;
++  let error;
++  if (act === 'borrar') {
++    if (!confirm('¿Borrar esta reseña?')) return (b.disabled = false);
++    ({ error } = await sb.from('reviews').delete().eq('id', id));
++    if (!error) reviews = reviews.filter((x) => x.id !== id);
++  } else {
++    const patch = act === 'destacar' ? { destacada: !r.destacada } : { estado: act, ...(act !== 'aprobada' ? { destacada: false } : {}) };
++    ({ error } = await sb.from('reviews').update(patch).eq('id', id));
++    if (!error) Object.assign(r, patch);
++  }
++  if (error) {
++    b.disabled = false;
++    return toast(`Error: ${error.message}`);
++  }
++  toast({ aprobada: 'Publicada en la página', rechazada: 'Rechazada', pendiente: 'Quitada de la página', destacar: 'Listo', borrar: 'Borrada' }[act]);
++  renderReviews();
++  loadStats();
++});
++
++/* ---------------- capturar a mano ---------------- */
++const dlg = $('[data-dialog]');
++const dlgForm = $('[data-dialog-form]');
++
++function openForm(title, fields, onSave) {
++  dlgForm.innerHTML = `<h3>${title}</h3>${fields}<div class="dlg__actions"><button class="b" value="cancel" formnovalidate>Cancelar</button><button class="b b--gold" value="ok">Guardar</button></div>`;
++  dlg.showModal();
++  dlgForm.onsubmit = async (e) => {
++    if (e.submitter?.value !== 'ok') return;
++    e.preventDefault();
++    const ok = await onSave(Object.fromEntries(new FormData(dlgForm)));
++    if (ok) dlg.close();
++  };
++}
++
++$('[data-new-lead]').addEventListener('click', () =>
++  openForm(
++    'Agregar contacto',
++    `<label>Nombre<input name="nombre" required maxlength="120" /></label>
++     <label>Teléfono<input name="telefono" type="tel" required minlength="7" maxlength="30" /></label>
++     <label>Tipo<select name="tipo"><option>Residencial</option><option>Comercial</option><option>Industrial</option></select></label>
++     <label>Notas<textarea name="notas" rows="2"></textarea></label>`,
++    async (f) => {
++      const { error } = await sb.from('leads').insert({ ...f, notas: f.notas || null, canal: 'manual', estado: 'contactado', origen: 'manual' });
++      if (error) return toast(error.message), false;
++      toast('Contacto agregado');
++      loadLeads();
++      return true;
++    }
++  )
++);
++
++$('[data-new-review]').addEventListener('click', () =>
++  openForm(
++    'Capturar reseña',
++    `<p class="hint">Para reseñas que te mandaron por WhatsApp. Solo publica las que el cliente autorizó.</p>
++     <label>Nombre con el que aparece<input name="nombre" required maxlength="80" /></label>
++     <label>Estrellas<select name="estrellas"><option>5</option><option>4</option><option>3</option><option>2</option><option>1</option></select></label>
++     <label>Sistema<select name="sistema"><option>Sistema residencial</option><option>Sistema comercial</option><option>Sistema industrial</option><option>Servicio eléctrico o clima</option></select></label>
++     <label>Reseña<textarea name="texto" rows="3" required minlength="10" maxlength="600"></textarea></label>`,
++    async (f) => {
++      const { error } = await sb.from('reviews').insert({ ...f, estrellas: Number(f.estrellas), autoriza: true, estado: 'aprobada' });
++      if (error) return toast(error.message), false;
++      toast('Reseña publicada');
++      loadReviews();
++      loadStats();
++      return true;
++    }
++  )
++);
+diff --git a/src/config.js b/src/config.js
+new file mode 100644
+index 0000000..d7807a3
+--- /dev/null
++++ b/src/config.js
+@@ -0,0 +1,10 @@
++// Conexión con la base de datos (Supabase). La llave "publishable" es pública por diseño:
++// solo permite lo que dejan las reglas de supabase/schema.sql (registrar y leer reseñas aprobadas).
++// Si se dejan vacías, el sitio funciona como antes (correo/WhatsApp) sin guardar nada.
++export const SUPABASE_URL = '';
++export const SUPABASE_KEY = '';
++
++// Copia por correo de cada contacto y reseña (FormSubmit). La 1.ª vez hay que activarlo
++// desde el correo principal; las copias (cc) llegan solas después.
++export const NOTIFY_TO = 'aerorenovables@gmail.com';
++export const NOTIFY_CC = '';
+diff --git a/src/datos.js b/src/datos.js
+new file mode 100644
+index 0000000..fee254f
+--- /dev/null
++++ b/src/datos.js
+@@ -0,0 +1,108 @@
++// Guarda contactos, reseñas, visitas y clics en Supabase (REST, sin librerías).
++import { SUPABASE_URL, SUPABASE_KEY, NOTIFY_TO, NOTIFY_CC } from './config.js';
++
++export const dbOn = Boolean(SUPABASE_URL && SUPABASE_KEY);
++const headers = { apikey: SUPABASE_KEY, Authorization: `Bearer ${SUPABASE_KEY}`, 'Content-Type': 'application/json' };
++
++// visitante anónimo (sin cookies de terceros): un id aleatorio en este navegador
++export const vid = (() => {
++  try {
++    let v = localStorage.getItem('asr_vid');
++    if (!v) localStorage.setItem('asr_vid', (v = crypto.randomUUID?.() || String(Math.random()).slice(2)));
++    return v;
++  } catch {
++    return 'anon';
++  }
++})();
++
++export async function insert(tabla, fila, { keepalive = false } = {}) {
++  if (!dbOn) throw new Error('sin base de datos');
++  const res = await fetch(`${SUPABASE_URL}/rest/v1/${tabla}`, {
++    method: 'POST',
++    headers: { ...headers, Prefer: 'return=minimal' },
++    body: JSON.stringify(fila),
++    keepalive,
++  });
++  if (!res.ok) throw new Error(`${tabla}: ${res.status}`);
++}
++
++export async function resenasAprobadas() {
++  if (!dbOn) return [];
++  const q = 'select=nombre,estrellas,sistema,texto,destacada,aprobada_at&order=destacada.desc,aprobada_at.desc&limit=12';
++  const res = await fetch(`${SUPABASE_URL}/rest/v1/reviews?${q}`, { headers });
++  return res.ok ? res.json() : [];
++}
++
++// copia por correo (no bloquea: si FormSubmit no está activado, el dato ya quedó guardado)
++export async function avisarCorreo(payload) {
++  if (!NOTIFY_TO) throw new Error('sin correo');
++  const res = await fetch(`https://formsubmit.co/ajax/${NOTIFY_TO}`, {
++    method: 'POST',
++    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
++    body: JSON.stringify({ ...payload, _template: 'table', ...(NOTIFY_CC ? { _cc: NOTIFY_CC } : {}) }),
++  });
++  const json = await res.json().catch(() => ({}));
++  if (!res.ok || String(json.success) !== 'true') throw new Error(json.message || res.status);
++}
++
++/* ---------- visitas y clics ---------- */
++function fuente() {
++  const p = new URLSearchParams(location.search);
++  const utm = p.get('utm_source') || (p.get('gclid') && 'google-ads') || (p.get('fbclid') && 'facebook');
++  if (utm) return utm.toLowerCase().slice(0, 100);
++  if (!document.referrer) return 'directo';
++  try {
++    const h = new URL(document.referrer).hostname.replace(/^www\./, '');
++    if (h === location.hostname.replace(/^www\./, '')) return 'interno';
++    if (/google\./.test(h)) return 'google';
++    if (/bing\./.test(h)) return 'bing';
++    if (/facebook\.|fb\./.test(h)) return 'facebook';
++    if (/instagram\./.test(h)) return 'instagram';
++    if (/whatsapp|wa\.me/.test(h)) return 'whatsapp';
++    if (/t\.co|twitter|x\.com/.test(h)) return 'x';
++    if (/tiktok/.test(h)) return 'tiktok';
++    return h.slice(0, 100);
++  } catch {
++    return 'otro';
++  }
++}
++
++const dispositivo = () => (matchMedia('(max-width: 640px)').matches ? 'movil' : matchMedia('(max-width: 1024px)').matches ? 'tablet' : 'escritorio');
++export const origenVisita = fuente();
++
++export function evento(tipo, detalle = '') {
++  insert('events', { vid, tipo, detalle: String(detalle).slice(0, 200) }, { keepalive: true }).catch(() => {});
++}
++
++export function iniciarMedicion() {
++  if (!dbOn || navigator.webdriver) return;
++  // una visita por pestaña y página (recargar no cuenta doble)
++  const key = `asr_visit_${location.pathname}`;
++  try {
++    if (!sessionStorage.getItem(key)) {
++      sessionStorage.setItem(key, '1');
++      insert('visits', {
++        vid,
++        path: location.pathname.slice(0, 300),
++        referrer: document.referrer.slice(0, 500) || null,
++        fuente: origenVisita,
++        utm_campaign: new URLSearchParams(location.search).get('utm_campaign')?.slice(0, 100) || null,
++        dispositivo: dispositivo(),
++      }).catch(() => {});
++    }
++  } catch {}
++  // clics a WhatsApp, llamadas y correo en cualquier parte de la página
++  document.addEventListener(
++    'click',
++    (e) => {
++      const a = e.target.closest?.('a[href]');
++      if (!a) return;
++      const href = a.getAttribute('href');
++      const donde = (a.closest('section[id], footer, header, .fab, .menu')?.id || a.closest('footer, header, .fab, .menu')?.className || '').toString().split(' ')[0];
++      if (href.startsWith('https://wa.me')) evento('whatsapp', donde);
++      else if (href.startsWith('tel:')) evento('llamada', `${href.slice(4)} ${donde}`);
++      else if (href.startsWith('mailto:')) evento('correo', donde);
++    },
++    { capture: true }
++  );
++}
+diff --git a/src/main.js b/src/main.js
+index d879e09..6d4f937 100644
+--- a/src/main.js
++++ b/src/main.js
+@@ -2,6 +2,7 @@ import '@fontsource-variable/sora';
+ import '@fontsource-variable/inter';
+ import '@fontsource/cinzel/400.css';
+ import './styles/main.css';
++import { dbOn, vid, insert, avisarCorreo, resenasAprobadas, iniciarMedicion, evento, origenVisita } from './datos.js';
+ 
+ import gsap from 'gsap';
+ import { ScrollTrigger } from 'gsap/ScrollTrigger';
+@@ -551,18 +552,22 @@ lightbox.addEventListener('click', (e) => e.target === lightbox && lightbox.clos
+ /* =========================================================
+    Formulario de cotización (WhatsApp o correo)
+    ========================================================= */
+-// FormSubmit responde 200 aunque falle (p. ej. sin activar), así que se revisa "success"
+-async function sendMail(endpoint, payload) {
+-  const res = await fetch(endpoint, {
+-    method: 'POST',
+-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+-    body: JSON.stringify(payload),
+-  });
+-  const json = await res.json().catch(() => ({}));
+-  if (!res.ok || String(json.success) !== 'true') throw new Error(json.message || res.status);
+-  return json;
++// Si no se puede guardar ni mandar por correo, no se pierde nada: se ofrece enviarlo por WhatsApp ya escrito
++// (enlace, no popup, para que el navegador no lo bloquee).
++const WA = '526561031243';
++function waFallback(noteEl, lead, text) {
++  noteEl.textContent = '';
++  const a = document.createElement('a');
++  a.className = 'link';
++  a.href = `https://wa.me/${WA}?text=${encodeURIComponent(text)}`;
++  a.target = '_blank';
++  a.rel = 'noopener';
++  a.textContent = 'Enviar por WhatsApp';
++  noteEl.append(`${lead} `, a, '.');
+ }
+ 
++iniciarMedicion();
++
+ const form = $('.quote');
+ const note = $('.quote__note');
+ 
+@@ -604,38 +609,33 @@ form.addEventListener('submit', async (e) => {
+   e.preventDefault();
+   const d = readForm();
+   if (!d) return;
+-  const endpoint = form.dataset.endpoint?.trim();
++  if ($('.hp', form)?.value) return; // bot
+   const btn = $('button[type="submit"]', form);
+-
+-  if (endpoint) {
+-    // envío directo al correo (FormSubmit)
+-    if ($('.hp', form)?.value) return; // bot
+-    btn.disabled = true;
+-    note.textContent = 'Enviando…';
+-    try {
+-      await sendMail(endpoint, { ...d, _subject: `Cotización · ${d.tipo} · ${d.nombre}`, _template: 'table' });
+-      form.reset();
+-      form.classList.add('is-sent');
+-      note.textContent = '¡Listo, ya nos llegó! Te llamamos para agendar tu visita.';
+-    } catch {
+-      note.textContent = 'No se envió, perdón. Escríbenos por WhatsApp o llámanos al 656 103 1243.';
+-    } finally {
+-      btn.disabled = false;
+-    }
+-    return;
++  btn.disabled = true;
++  note.textContent = 'Enviando…';
++  // 1) se guarda en el panel  2) copia por correo. Basta con que una funcione.
++  const [guardado, correo] = await Promise.allSettled([
++    insert('leads', { ...d, canal: 'formulario', origen: origenVisita, vid }),
++    avisarCorreo({ ...d, _subject: `Cotización · ${d.tipo} · ${d.nombre}` }),
++  ]);
++  btn.disabled = false;
++  if (guardado.status === 'fulfilled' || correo.status === 'fulfilled') {
++    evento('cotizacion', d.tipo);
++    form.reset();
++    form.classList.add('is-sent');
++    note.textContent = '¡Listo, ya nos llegó! Te llamamos para agendar tu visita.';
++  } else {
++    waFallback(note, 'No se pudo enviar, perdón. Tus datos ya están listos:', `Hola, quiero una cotización.\n${toText(d)}`);
+   }
+-
+-  // sin endpoint: abre el correo del visitante con la solicitud lista
+-  const subject = `Solicitud de cotización · ${d.tipo} · ${d.nombre}`;
+-  window.location.href = `mailto:aerorenovables@gmail.com?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(toText(d))}`;
+-  note.textContent = 'Te abrimos el correo con todo listo, solo dale enviar. Si no se abrió, llámanos al 656 103 1243.';
+ });
+ 
+ $('[data-wa-send]').addEventListener('click', () => {
+   const d = readForm();
+   if (!d) return;
+   const msg = `Hola, quiero ver cuánto bajaría mi recibo de luz. Estos son mis datos:\n${toText(d)}`;
+-  window.open(`https://wa.me/${form.dataset.wa}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener');
++  // queda registrado en el panel aunque luego no le den enviar en WhatsApp
++  if (dbOn) insert('leads', { ...d, canal: 'whatsapp', origen: origenVisita, vid }, { keepalive: true }).catch(() => {});
++  window.open(`https://wa.me/${form.dataset.wa || WA}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener');
+   note.textContent = 'Ya está tu mensaje en WhatsApp. Solo dale enviar.';
+ });
+ 
+@@ -656,18 +656,22 @@ function reviewCard(r) {
+   </figure>`;
+ }
+ 
+-fetch('resenas.json', { cache: 'no-cache' })
+-  .then((r) => (r.ok ? r.json() : []))
+-  .catch(() => [])
+-  .then((list) => {
+-    const ok = Array.isArray(list) ? list.filter((r) => r && r.texto) : [];
+-    if (!ok.length) return; // sin reseñas: queda el mensaje de "primeras reseñas"
+-    reviewsBox.innerHTML = ok.map(reviewCard).join('');
+-    reviewsBox.hidden = false;
+-    $('[data-reviews-empty]')?.remove();
+-    $('[data-reviews-title]')?.removeAttribute('hidden');
+-    ScrollTrigger.refresh();
+-  });
++// reseñas aprobadas en el panel + las que estén escritas a mano en resenas.json
++Promise.all([
++  resenasAprobadas().catch(() => []),
++  fetch('resenas.json', { cache: 'no-cache' })
++    .then((r) => (r.ok ? r.json() : []))
++    .catch(() => []),
++]).then(([db, json]) => {
++  const fromDb = (db || []).map((r) => ({ ...r, detalle: r.sistema ? ` · ${r.sistema}` : '' }));
++  const ok = [...fromDb, ...(Array.isArray(json) ? json : [])].filter((r) => r && r.texto);
++  if (!ok.length) return; // sin reseñas: queda el mensaje de "primeras reseñas"
++  reviewsBox.innerHTML = ok.map(reviewCard).join('');
++  reviewsBox.hidden = false;
++  $('[data-reviews-empty]')?.remove();
++  $('[data-reviews-title]')?.removeAttribute('hidden');
++  ScrollTrigger.refresh();
++});
+ 
+ const google = $('[data-google]');
+ if (google?.dataset.google) {
+@@ -707,23 +711,22 @@ rateForm?.addEventListener('submit', async (e) => {
+   const btn = $('button[type="submit"]', rateForm);
+   btn.disabled = true;
+   rateNote.textContent = 'Enviando…';
+-  try {
+-    await sendMail(rateForm.dataset.endpoint, {
+-      _subject: `Nueva reseña ${'★'.repeat(estrellas)} · ${nombre}`,
+-      _template: 'table',
+-      nombre,
+-      estrellas,
+-      sistema: String(data.get('sistema') || ''),
+-      resena,
+-      autoriza_publicar: 'Sí',
+-    });
++  const sistema = String(data.get('sistema') || '');
++  const [guardado, correo] = await Promise.allSettled([
++    insert('reviews', { nombre, estrellas, sistema, texto: resena, autoriza: true, vid }),
++    avisarCorreo({ _subject: `Nueva reseña ${'★'.repeat(estrellas)} · ${nombre}`, nombre, estrellas, sistema, resena, autoriza_publicar: 'Sí' }),
++  ]);
++  btn.disabled = false;
++  if (guardado.status === 'fulfilled' || correo.status === 'fulfilled') {
++    evento('resena', String(estrellas));
+     rateForm.reset();
+     rateNote.textContent = '¡Gracias! Recibimos tu reseña y la publicaremos después de revisarla.';
+     setTimeout(() => rateDialog.open && rateDialog.close(), 2600);
+-  } catch {
+-    rateNote.textContent = 'No se pudo enviar. Mándanos tu reseña por WhatsApp, por favor.';
+-  } finally {
+-    btn.disabled = false;
++  } else {
++    const txt = ['Hola, quiero dejar mi reseña para ASR Renovables.', `Nombre: ${nombre}`, `Calificación: ${'★'.repeat(estrellas)} (${estrellas}/5)`, sistema && `Sistema: ${sistema}`, `Reseña: ${resena}`, 'Autorizo publicarla en su sitio.']
++      .filter(Boolean)
++      .join('\n');
++    waFallback(rateNote, 'No se pudo enviar. Tu reseña ya está lista:', txt);
+   }
+ });
+ 
+diff --git a/supabase/schema.sql b/supabase/schema.sql
+new file mode 100644
+index 0000000..046cf84
+--- /dev/null
++++ b/supabase/schema.sql
+@@ -0,0 +1,154 @@
++-- ASR Renovables: base de datos del sitio y del panel de administración.
++-- El sitio (visitantes, sin sesión) solo puede INSERTAR contactos, reseñas, visitas y clics,
++-- y LEER las reseñas aprobadas. Todo lo demás lo ve y lo cambia solo un admin (tabla admins).
++
++create extension if not exists pgcrypto;
++
++-- ---------- administradores ----------
++create table if not exists public.admins (
++  email text primary key,
++  created_at timestamptz not null default now()
++);
++alter table public.admins enable row level security;
++
++create or replace function public.is_admin() returns boolean
++language sql stable security definer set search_path = public as $$
++  select exists (select 1 from public.admins where lower(email) = lower(auth.jwt() ->> 'email'));
++$$;
++revoke all on function public.is_admin() from public;
++grant execute on function public.is_admin() to anon, authenticated;
++
++create policy "admins se ven a sí mismos" on public.admins for select to authenticated using (public.is_admin());
++
++-- ---------- contactos / posibles clientes ----------
++create table if not exists public.leads (
++  id uuid primary key default gen_random_uuid(),
++  created_at timestamptz not null default now(),
++  nombre text not null check (char_length(nombre) between 1 and 120),
++  telefono text not null check (char_length(telefono) between 7 and 30),
++  tipo text check (char_length(tipo) <= 40),
++  servicio text check (char_length(servicio) <= 200),
++  mensaje text check (char_length(mensaje) <= 2000),
++  canal text not null default 'formulario' check (canal in ('formulario', 'whatsapp', 'manual')),
++  origen text check (char_length(origen) <= 300),          -- de dónde llegó (google, facebook, directo…)
++  vid text check (char_length(vid) <= 64),                 -- visitante anónimo
++  estado text not null default 'nuevo' check (estado in ('nuevo', 'contactado', 'cotizado', 'ganado', 'perdido')),
++  monto numeric(12, 2),                                    -- valor de la venta si se gana
++  notas text check (char_length(notas) <= 4000),
++  updated_at timestamptz not null default now()
++);
++create index if not exists leads_created_idx on public.leads (created_at desc);
++alter table public.leads enable row level security;
++create policy "sitio registra contactos" on public.leads for insert to anon, authenticated
++  with check (estado = 'nuevo' and notas is null and monto is null and canal in ('formulario', 'whatsapp'));
++create policy "admin ve contactos" on public.leads for select to authenticated using (public.is_admin());
++create policy "admin cambia contactos" on public.leads for update to authenticated using (public.is_admin()) with check (public.is_admin());
++create policy "admin borra contactos" on public.leads for delete to authenticated using (public.is_admin());
++create policy "admin agrega contactos" on public.leads for insert to authenticated with check (public.is_admin());
++
++-- ---------- reseñas ----------
++create table if not exists public.reviews (
++  id uuid primary key default gen_random_uuid(),
++  created_at timestamptz not null default now(),
++  nombre text not null check (char_length(nombre) between 1 and 80),
++  estrellas smallint not null default 5 check (estrellas between 1 and 5),
++  sistema text check (char_length(sistema) <= 80),
++  texto text not null check (char_length(texto) between 10 and 600),
++  autoriza boolean not null default false,
++  estado text not null default 'pendiente' check (estado in ('pendiente', 'aprobada', 'rechazada')),
++  destacada boolean not null default false,
++  aprobada_at timestamptz,
++  vid text check (char_length(vid) <= 64)
++);
++create index if not exists reviews_estado_idx on public.reviews (estado, created_at desc);
++alter table public.reviews enable row level security;
++create policy "sitio envía reseñas" on public.reviews for insert to anon, authenticated
++  with check (estado = 'pendiente' and autoriza = true and destacada = false and aprobada_at is null);
++create policy "todos leen aprobadas" on public.reviews for select to anon, authenticated using (estado = 'aprobada' or public.is_admin());
++create policy "admin modera reseñas" on public.reviews for update to authenticated using (public.is_admin()) with check (public.is_admin());
++create policy "admin borra reseñas" on public.reviews for delete to authenticated using (public.is_admin());
++-- el público solo puede leer columnas sin datos internos
++revoke select on public.reviews from anon;
++grant select (id, nombre, estrellas, sistema, texto, destacada, aprobada_at) on public.reviews to anon;
++
++-- ---------- visitas y clics ----------
++create table if not exists public.visits (
++  id bigint generated always as identity primary key,
++  created_at timestamptz not null default now(),
++  vid text not null check (char_length(vid) <= 64),
++  path text check (char_length(path) <= 300),
++  referrer text check (char_length(referrer) <= 500),
++  fuente text check (char_length(fuente) <= 100),          -- google, facebook, whatsapp, directo…
++  utm_campaign text check (char_length(utm_campaign) <= 100),
++  dispositivo text check (dispositivo in ('movil', 'escritorio', 'tablet'))
++);
++create index if not exists visits_created_idx on public.visits (created_at desc);
++alter table public.visits enable row level security;
++create policy "sitio registra visitas" on public.visits for insert to anon, authenticated with check (true);
++create policy "admin ve visitas" on public.visits for select to authenticated using (public.is_admin());
++
++create table if not exists public.events (
++  id bigint generated always as identity primary key,
++  created_at timestamptz not null default now(),
++  vid text check (char_length(vid) <= 64),
++  tipo text not null check (tipo in ('whatsapp', 'llamada', 'correo', 'cotizacion', 'resena', 'calculadora')),
++  detalle text check (char_length(detalle) <= 200)
++);
++create index if not exists events_created_idx on public.events (created_at desc);
++alter table public.events enable row level security;
++create policy "sitio registra clics" on public.events for insert to anon, authenticated with check (true);
++create policy "admin ve clics" on public.events for select to authenticated using (public.is_admin());
++
++-- ---------- triggers ----------
++create or replace function public.touch_updated() returns trigger language plpgsql as $$
++begin new.updated_at = now(); return new; end $$;
++create trigger leads_touch before update on public.leads for each row execute function public.touch_updated();
++
++create or replace function public.review_approved_at() returns trigger language plpgsql as $$
++begin
++  if new.estado = 'aprobada' and (tg_op = 'INSERT' or old.estado is distinct from 'aprobada') then new.aprobada_at = now(); end if;
++  if new.estado <> 'aprobada' then new.aprobada_at = null; end if;
++  return new;
++end $$;
++create trigger reviews_approved before insert or update on public.reviews for each row execute function public.review_approved_at();
++
++-- ---------- resumen para el panel ----------
++create or replace function public.admin_stats(dias int default 30)
++returns jsonb language plpgsql stable security definer set search_path = public as $$
++declare
++  desde timestamptz := date_trunc('day', now() at time zone 'America/Ciudad_Juarez') at time zone 'America/Ciudad_Juarez' - make_interval(days => greatest(dias, 1) - 1);
++  r jsonb;
++begin
++  if not public.is_admin() then raise exception 'no autorizado'; end if;
++  select jsonb_build_object(
++    'visitas', (select count(*) from visits where created_at >= desde),
++    'visitantes', (select count(distinct vid) from visits where created_at >= desde),
++    'contactos', (select count(*) from leads where created_at >= desde),
++    'whatsapp', (select count(*) from events where tipo = 'whatsapp' and created_at >= desde),
++    'llamadas', (select count(*) from events where tipo = 'llamada' and created_at >= desde),
++    'resenas_pendientes', (select count(*) from reviews where estado = 'pendiente'),
++    'contactos_nuevos', (select count(*) from leads where estado = 'nuevo'),
++    'ventas', (select coalesce(sum(monto), 0) from leads where estado = 'ganado' and updated_at >= desde),
++    'por_dia', (
++      select coalesce(jsonb_agg(jsonb_build_object('dia', d::date, 'visitas', coalesce(v.n, 0), 'contactos', coalesce(c.n, 0) + coalesce(e.n, 0)) order by d), '[]')
++      from generate_series(desde, now(), interval '1 day') d
++      left join (select date_trunc('day', created_at at time zone 'America/Ciudad_Juarez') dd, count(*) n from visits where created_at >= desde group by 1) v on v.dd = date_trunc('day', d at time zone 'America/Ciudad_Juarez')
++      left join (select date_trunc('day', created_at at time zone 'America/Ciudad_Juarez') dd, count(*) n from leads where created_at >= desde group by 1) c on c.dd = date_trunc('day', d at time zone 'America/Ciudad_Juarez')
++      left join (select date_trunc('day', created_at at time zone 'America/Ciudad_Juarez') dd, count(*) n from events where tipo in ('whatsapp', 'llamada') and created_at >= desde group by 1) e on e.dd = date_trunc('day', d at time zone 'America/Ciudad_Juarez')
++    ),
++    'fuentes', (
++      select coalesce(jsonb_agg(jsonb_build_object('fuente', fuente, 'visitas', n) order by n desc), '[]')
++      from (select coalesce(fuente, 'directo') fuente, count(*) n from visits where created_at >= desde group by 1 order by 2 desc limit 8) s
++    ),
++    'dispositivos', (
++      select coalesce(jsonb_object_agg(coalesce(dispositivo, 'otro'), n), '{}')
++      from (select dispositivo, count(*) n from visits where created_at >= desde group by 1) s
++    )
++  ) into r;
++  return r;
++end $$;
++revoke all on function public.admin_stats(int) from public, anon;
++grant execute on function public.admin_stats(int) to authenticated;
++
++-- el admin puede capturar a mano reseñas que llegaron por WhatsApp
++create policy "admin agrega reseñas" on public.reviews for insert to authenticated with check (public.is_admin());
+diff --git a/vite.config.js b/vite.config.js
+index 3c29c19..65a8e96 100644
+--- a/vite.config.js
++++ b/vite.config.js
+@@ -1,9 +1,16 @@
+ import { defineConfig } from 'vite';
++import { resolve } from 'node:path';
+ 
+ export default defineConfig({
+   base: './',
+   build: {
+     target: 'es2020',
+     chunkSizeWarningLimit: 900,
++    rollupOptions: {
++      input: {
++        main: resolve(import.meta.dirname, 'index.html'),
++        admin: resolve(import.meta.dirname, 'admin.html'),
++      },
++    },
+   },
+ });
+-- 
+2.43.0
+
+
+From 1447eee1e787de2fad17e9ed22b15838d9cc2410 Mon Sep 17 00:00:00 2001
+From: Erick D <erickddp620@gmail.com>
+Date: Mon, 7 Dec 2026 16:49:05 +0000
+Subject: [PATCH 2/4] =?UTF-8?q?Panel:=20etiquetas=20de=20la=20gr=C3=A1fica?=
+ =?UTF-8?q?=20legibles=20en=20celular?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Ta1BniFvh2ncrw6JzugWHe
+---
+ src/admin/admin.css | 2 ++
+ src/admin/admin.js  | 5 +++--
+ 2 files changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/src/admin/admin.css b/src/admin/admin.css
+index 76aaa23..eaad1cd 100644
+--- a/src/admin/admin.css
++++ b/src/admin/admin.css
+@@ -110,3 +110,5 @@ button.kpi:hover { border-color: var(--gold); }
+ 
+ .toast { position: fixed; left: 50%; bottom: 1.2rem; transform: translate(-50%, 150%); background: var(--cream); color: var(--ink); padding: 0.6rem 1rem; border-radius: 999px; font-weight: 600; transition: transform 0.3s; z-index: 20; }
+ .toast.is-on { transform: translate(-50%, 0); }
++.toast:empty { display: none; }
++.bar span { white-space: nowrap; }
+diff --git a/src/admin/admin.js b/src/admin/admin.js
+index d5b7657..db38082 100644
+--- a/src/admin/admin.js
++++ b/src/admin/admin.js
+@@ -130,13 +130,14 @@ async function loadStats() {
+   // gráfica por día
+   const dias_ = s.por_dia || [];
+   const max = Math.max(1, ...dias_.map((d) => d.visitas));
++  const paso = dias_.length <= 10 ? 1 : dias_.length <= 31 ? 5 : 15;
+   $('[data-chart]').innerHTML = dias_
+-    .map((d) => {
++    .map((d, i) => {
+       const lbl = new Date(`${d.dia}T12:00:00`).toLocaleDateString('es-MX', { day: 'numeric', month: 'short' });
+       return `<div class="bar" title="${lbl}: ${d.visitas} visitas, ${d.contactos} contactos">
+         <i class="bar__v" style="height:${(d.visitas / max) * 100}%"></i>
+         <i class="bar__c" style="height:${(d.contactos / max) * 100}%"></i>
+-        ${dias_.length <= 31 ? `<span>${lbl.split(' ')[0]}</span>` : ''}
++        ${(dias_.length - 1 - i) % paso === 0 ? `<span>${lbl}</span>` : ''}
+       </div>`;
+     })
+     .join('');
+-- 
+2.43.0
+
+
+From 27aba7c93557c3f6b155850574c458bbcf3943ae Mon Sep 17 00:00:00 2001
+From: Erick D <erickddp620@gmail.com>
+Date: Mon, 7 Dec 2026 17:17:21 +0000
+Subject: [PATCH 3/4] Conecta el sitio y el panel a la base de datos de
+ Supabase
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Ta1BniFvh2ncrw6JzugWHe
+---
+ README.md           | 11 +++++++++++
+ admin.html          |  4 ++--
+ src/admin/admin.js  |  2 +-
+ src/config.js       |  4 ++--
+ supabase/schema.sql |  2 +-
+ 5 files changed, 17 insertions(+), 6 deletions(-)
+
+diff --git a/README.md b/README.md
+index a90a1f0..4594d78 100644
+--- a/README.md
++++ b/README.md
+@@ -99,3 +99,14 @@ Las nuevas llegan a `aerorenovables@gmail.com` (asunto "Nueva reseña ★★★
+ - En móviles y equipos de bajo rendimiento la escena 3D se aligera: ciudad más pequeña, sin sombras y con bloom a media resolución.
+ - Si el navegador no tiene WebGL, se muestra un fondo degradado estático.
+ - `?snap` en la URL quita la inercia de la cámara 3D (útil para capturas).
++
++## Panel de administración (`/admin.html`)
++
++- Entrar en https://renovablesasr.com/admin.html con correo y contraseña (cambiarla en **Ajustes**).
++- **Resumen**: visitantes, contactos, clics a WhatsApp y llamadas, ventas ganadas, gráfica por día y de dónde llegan.
++- **Contactos**: cotizaciones del formulario y de "Enviar por WhatsApp", con estado, notas, monto y descarga CSV.
++- **Reseñas**: las del formulario llegan como *pendientes*; al aprobarlas se publican solas en la página.
++- Base de datos: Supabase, proyecto `asr-renovables` (`ganofjxrhjkefkfuojft`). Esquema y reglas en `supabase/schema.sql`.
++- Para dar acceso a otra persona: crear su usuario en Supabase → Authentication → Users y agregar su correo en la tabla `admins`.
++- Conexión del sitio en `src/config.js` (la llave publishable es pública por diseño; las reglas de la base limitan lo que se puede hacer).
++- Copia por correo de cada contacto/reseña: FormSubmit a `NOTIFY_TO` con copia a `NOTIFY_CC`. La 1.ª vez llega un correo "Activate Form" a `NOTIFY_TO`: darle clic. Aunque no se active, todo queda en el panel.
+diff --git a/admin.html b/admin.html
+index a84c13c..a47fbc3 100644
+--- a/admin.html
++++ b/admin.html
+@@ -16,9 +16,9 @@
+         <h1>Panel de administración</h1>
+         <form class="login__form" data-login>
+           <label>Correo<input type="email" name="email" autocomplete="email" required /></label>
+-          <label>Contraseña <small>(si ya pusiste una)</small><input type="password" name="password" autocomplete="current-password" /></label>
++          <label>Contraseña<input type="password" name="password" autocomplete="current-password" required /></label>
+           <button class="b b--gold" type="submit">Entrar</button>
+-          <p class="login__hint">Sin contraseña te mandamos un enlace a tu correo para entrar.</p>
++          <p class="login__hint">¿Olvidaste tu contraseña? Pídele a quien administra el sitio que la restablezca.</p>
+           <p class="login__msg" role="status" aria-live="polite"></p>
+         </form>
+       </section>
+diff --git a/src/admin/admin.js b/src/admin/admin.js
+index db38082..553b179 100644
+--- a/src/admin/admin.js
++++ b/src/admin/admin.js
+@@ -110,7 +110,7 @@ async function loadStats() {
+   const { data: s, error } = await sb.rpc('admin_stats', { dias });
+   if (error) throw error;
+   const contactos = s.contactos + s.whatsapp + s.llamadas;
+-  const conv = s.visitantes ? ((contactos / s.visitantes) * 100).toFixed(1) : '0';
++  const conv = s.visitantes ? Math.min(100, (contactos / s.visitantes) * 100).toFixed(1) : '0';
+   const kpis = [
+     ['Visitantes', num.format(s.visitantes), `${num.format(s.visitas)} visitas`],
+     ['Contactos', num.format(contactos), `${conv}% de los visitantes`],
+diff --git a/src/config.js b/src/config.js
+index d7807a3..d85fe3d 100644
+--- a/src/config.js
++++ b/src/config.js
+@@ -1,8 +1,8 @@
+ // Conexión con la base de datos (Supabase). La llave "publishable" es pública por diseño:
+ // solo permite lo que dejan las reglas de supabase/schema.sql (registrar y leer reseñas aprobadas).
+ // Si se dejan vacías, el sitio funciona como antes (correo/WhatsApp) sin guardar nada.
+-export const SUPABASE_URL = '';
+-export const SUPABASE_KEY = '';
++export const SUPABASE_URL = 'https://ganofjxrhjkefkfuojft.supabase.co';
++export const SUPABASE_KEY = 'sb_publishable_IoK4_6m3IkYwlseuRkGAXg_Wi6JGIvD';
+ 
+ // Copia por correo de cada contacto y reseña (FormSubmit). La 1.ª vez hay que activarlo
+ // desde el correo principal; las copias (cc) llegan solas después.
+diff --git a/supabase/schema.sql b/supabase/schema.sql
+index 046cf84..6fed68a 100644
+--- a/supabase/schema.sql
++++ b/supabase/schema.sql
+@@ -130,7 +130,7 @@ begin
+     'contactos_nuevos', (select count(*) from leads where estado = 'nuevo'),
+     'ventas', (select coalesce(sum(monto), 0) from leads where estado = 'ganado' and updated_at >= desde),
+     'por_dia', (
+-      select coalesce(jsonb_agg(jsonb_build_object('dia', d::date, 'visitas', coalesce(v.n, 0), 'contactos', coalesce(c.n, 0) + coalesce(e.n, 0)) order by d), '[]')
++      select coalesce(jsonb_agg(jsonb_build_object('dia', (d at time zone 'America/Ciudad_Juarez')::date, 'visitas', coalesce(v.n, 0), 'contactos', coalesce(c.n, 0) + coalesce(e.n, 0)) order by d), '[]')
+       from generate_series(desde, now(), interval '1 day') d
+       left join (select date_trunc('day', created_at at time zone 'America/Ciudad_Juarez') dd, count(*) n from visits where created_at >= desde group by 1) v on v.dd = date_trunc('day', d at time zone 'America/Ciudad_Juarez')
+       left join (select date_trunc('day', created_at at time zone 'America/Ciudad_Juarez') dd, count(*) n from leads where created_at >= desde group by 1) c on c.dd = date_trunc('day', d at time zone 'America/Ciudad_Juarez')
+-- 
+2.43.0
+
+
+From 924e05933b020cb6e53d9f2ce1fff9af68f11279 Mon Sep 17 00:00:00 2001
+From: Erick D <erickddp620@gmail.com>
+Date: Mon, 7 Dec 2026 17:17:28 +0000
+Subject: [PATCH 4/4] Avisos por correo a Erick con copia a ASR
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Ta1BniFvh2ncrw6JzugWHe
+---
+ src/config.js | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/config.js b/src/config.js
+index d85fe3d..f344c93 100644
+--- a/src/config.js
++++ b/src/config.js
+@@ -6,5 +6,5 @@ export const SUPABASE_KEY = 'sb_publishable_IoK4_6m3IkYwlseuRkGAXg_Wi6JGIvD';
+ 
+ // Copia por correo de cada contacto y reseña (FormSubmit). La 1.ª vez hay que activarlo
+ // desde el correo principal; las copias (cc) llegan solas después.
+-export const NOTIFY_TO = 'aerorenovables@gmail.com';
+-export const NOTIFY_CC = '';
++export const NOTIFY_TO = 'erickddp620@gmail.com';
++export const NOTIFY_CC = 'aerorenovables@gmail.com';
+-- 
+2.43.0
+
